@@ -1,0 +1,96 @@
+name: Backend CI/CD
+
+on:
+  push:
+    branches: [main, develop]
+    paths:
+      - "salon-api/**"
+  pull_request:
+    branches: [main, develop]
+    paths:
+      - "salon-api/**"
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+
+    services:
+      sqlserver:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: Y
+          SA_PASSWORD: TestPassword123!
+          MSSQL_PID: Developer
+        ports:
+          - 1433:1433
+        options: >-
+          --health-cmd="/opt/mssql-tools/bin/sqlcmd -S localhost -U sa -P TestPassword123! -Q 'SELECT 1' || exit 1"
+          --health-interval=10s
+          --health-timeout=3s
+          --health-retries=10
+          --health-start-period=10s
+
+    steps:
+      - uses: actions/checkout@v3
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v3
+        with:
+          node-version: "18"
+          cache: "npm"
+          cache-dependency-path: salon-api/package-lock.json
+
+      - name: Install dependencies
+        working-directory: ./salon-api
+        run: npm ci
+
+      - name: Run linter
+        working-directory: ./salon-api
+        run: npm run lint
+
+      - name: Run tests
+        working-directory: ./salon-api
+        env:
+          NODE_ENV: test
+          DB_SERVER: localhost
+          DB_PORT: 1433
+          DB_NAME: salon_test_db
+          DB_USER: sa
+          DB_PASSWORD: TestPassword123!
+          JWT_SECRET: test-secret
+          JWT_REFRESH_SECRET: test-refresh-secret
+        run: npm test
+
+      - name: Upload coverage
+        uses: codecov/codecov-action@v3
+        with:
+          directory: ./salon-api/coverage
+          flags: backend
+
+  build:
+    needs: test
+    runs-on: ubuntu-latest
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+
+    steps:
+      - uses: actions/checkout@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v2
+
+      - name: Login to Docker Hub
+        uses: docker/login-action@v2
+        with:
+          username: ${{ secrets.DOCKER_USERNAME }}
+          password: ${{ secrets.DOCKER_PASSWORD }}
+
+      - name: Build and push
+        uses: docker/build-push-action@v4
+        with:
+          context: ./salon-api
+          push: true
+          tags: |
+            ${{ secrets.DOCKER_USERNAME }}/salon-api:latest
+            ${{ secrets.DOCKER_USERNAME }}/salon-api:${{ github.sha }}
+          cache-from: type=registry,ref=${{ secrets.DOCKER_USERNAME }}/salon-api:buildcache
+          cache-to: type=registry,ref=${{ secrets.DOCKER_USERNAME }}/salon-api:buildcache,mode=max
